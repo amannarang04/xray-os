@@ -1,0 +1,11 @@
+# Rust & Kernel build artifacts
+kernel/target/
+build/
+*.o
+*.bin
+
+# Node & Vite
+web/node_modules/
+web/dist/
+.env
+.DS_Store

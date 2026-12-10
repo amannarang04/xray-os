@@ -1,0 +1,17 @@
+[package]
+name = "xray-kernel"
+version = "0.1.0"
+edition = "2021"
+description = "X-Ray OS Phase 1 bare-metal 32-bit x86 Multiboot2 kernel"
+
+[lib]
+name = "xray_kernel"
+crate-type = ["staticlib"]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+lto = true
