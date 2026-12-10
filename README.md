@@ -1,148 +1,147 @@
-<div align="center">
+# X-Ray OS Workbench
 
-# ⚡ X-Ray OS Workbench
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](./LICENSE)
+[![Target: i686-unknown-none](https://img.shields.io/badge/Target-i686--unknown--none-orange.svg?style=flat-square)](https://doc.rust-lang.org/nightly/rustc/platform-support.html)
+[![Boot: Multiboot2](https://img.shields.io/badge/Boot-Multiboot2%20%2F%20GRUB2-green.svg?style=flat-square)](https://www.gnu.org/software/grub/manual/multiboot2/multiboot.html)
+[![Live Demo](https://img.shields.io/badge/Demo-Boot%20in%20Browser-06b6d4.svg?style=flat-square)](https://YOUR-VERCEL-URL.vercel.app)
 
-**A bare-metal 32-bit x86 operating system written from scratch in Rust (`no_std`) that boots inside Chrome via WebAssembly—paired with a live Silicon Debugger, CPU Flamegraph, and Hardware Time-Travel Scrubber.**
-
-[![Live Demo](https://img.shields.io/badge/LIVE_DEMO-Boot_in_Browser-06b6d4?style=for-the-badge&logo=vercel&logoColor=white)](https://YOUR-VERCEL-URL.vercel.app)
-[![Rust](https://img.shields.io/badge/Rust-no__std_%7C_i686-ea580c?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![WebAssembly](https://img.shields.io/badge/v86-WebAssembly-6366f1?style=for-the-badge&logo=webassembly&logoColor=white)](https://github.com/copy/v86)
-[![React](https://img.shields.io/badge/React_+_TypeScript-Silicon_UI-0ea5e9?style=for-the-badge&logo=react&logoColor=white)](https://react.dev/)
-
-<br />
-
-<!-- Replace this with a 15-second screen recording GIF of the Auto-Demo + Time-Travel Rewind -->
-<!-- ![X-Ray OS Demo](./docs/demo.gif) -->
-
-*Zero Linux underneath. Zero SSE/AVX instructions. 100% client-side execution.*
-
-</div>
+A bare-metal 32-bit x86 (`i686`) operating system kernel written in `no_std` Rust that boots directly inside Chrome via `v86` (WebAssembly), paired with a real-time silicon debugger, live `CR3` page-table walker, CPU flamegraph, and hardware state time-travel scrubber.
 
 ---
 
-## 🧠 Why This Exists
+## Technical Specification
 
-Most custom OS projects sit in a GitHub repository as raw C/Rust code that no recruiter or engineer will ever compile. **X-Ray OS** solves this by booting a real Multiboot2-compliant 32-bit ELF kernel directly inside the browser (`v86`) and wiring its internal hardware state—page tables, registers, heap allocations, scheduler ticks, and faults—into a live **Silicon & Kernel Inspector**.
-
-Click **Run Auto-Demo** in the top bar to watch the OS boot, allocate physical RAM, stress its preemptive scheduler, trigger a real hardware Page Fault (`#PF`), and **rewind its own execution state** in 15 seconds.
+| Parameter | Specification |
+| :--- | :--- |
+| **Target ISA / ABI** | 32-bit x86 (`i686-unknown-none`), System V i386, zero SSE/AVX/x87 |
+| **Boot Protocol** | Multiboot2 (`0xE85250D6`) via GRUB2, 8-byte aligned header |
+| **Memory Model** | 2-level 32-bit Paging (4 KiB frames), 16 MiB identity map + dynamic high-MMIO |
+| **Heap Allocator** | 2 MiB coalescing free-list `GlobalAlloc` (`0x00400000..0x00600000`) |
+| **Multitasking** | Preemptive Round-Robin on PIT IRQ 0 (100 Hz), 8-slot TCB, 16 KiB kernel stacks |
+| **Graphics & Input** | Double-buffered `1024×768×32bpp` VBE framebuffer, PS/2 Keyboard (IRQ 1) & Mouse (IRQ 12) |
+| **Telemetry Transport** | Dual-path: 16550 UART COM1 (`0x3F8`, 115200 8N1 NDJSON) + direct `v86` RAM introspection |
 
 ---
 
-## 🏗️ System Architecture
+## System Architecture
 
 ```mermaid
 flowchart LR
-    subgraph Kernel["Bare-Metal Rust Kernel (i686-unknown-none, no_std)"]
-        MB2["Multiboot2 + GDT/IDT"] --> PAGING["32-bit Paging & 2 MiB Heap"]
-        PAGING --> SCHED["100 Hz Preemptive Scheduler"]
-        SCHED --> GFX["1024×768 Framebuffer + 3D Torus"]
-        SCHED --> UART["16550 UART COM1 (0x3F8)"]
+    subgraph Kernel["Ring 0 Rust Kernel (i686-unknown-none)"]
+        BOOT["boot.asm (Multiboot2)"] --> CORE["GDT / IDT / 8259 PIC / PIT 100Hz"]
+        CORE --> MEM["Frame Allocator + 32-bit Paging + Heap"]
+        CORE --> SCHED["Preemptive Scheduler (IRQ 0)"]
+        SCHED --> WM["Compositor + Fixed-Point 3D Torus"]
+        SCHED --> UART["COM1 16550 UART (0x3F8)"]
     end
 
-    subgraph WASM["Browser Virtual Machine (v86 WebAssembly)"]
-        CPU["Emulated 32-bit x86 CPU"]
-        RAM["32 MiB Guest RAM + VBE Framebuffer"]
-        SNAP["VM State Snapshots (save_state / restore_state)"]
+    subgraph V86["v86 WebAssembly Emulator"]
+        CPU["Emulated i686 CPU"]
+        RAM["32 MiB Guest RAM + VBE FB"]
+        STATE["save_state() / restore_state()"]
     end
 
-    subgraph UI["React + TypeScript Silicon Workbench"]
-        VIEW["Graphical OS Viewport (Canvas)"]
-        INSPECT["Registers, CR3 Page-Table Walker & Hex Diff"]
-        FLAME["Live CPU Flamegraph"]
-        REWIND["Hardware Time-Travel Scrubber (10-Snap Ring)"]
+    subgraph UI["React + TypeScript Workbench"]
+        CANVAS["VGA / Framebuffer Viewport"]
+        SILICON["Registers, CR3 Walker & Hex Diff"]
+        FLAME["CPU Flamegraph"]
+        SCRUB["10-Snapshot Time-Travel Scrubber"]
     end
 
-    Kernel -->|Booted as kernel.iso| WASM
-    RAM -->|Linear Framebuffer| VIEW
-    RAM -->|Direct emulator.read_memory| INSPECT
-    UART -->|NDJSON Telemetry Stream| INSPECT
+    Kernel -->|kernel.iso| V86
+    RAM -->|Linear FB| CANVAS
+    RAM -->|emulator.read_memory| SILICON
+    UART -->|NDJSON Control Frames| SILICON
     UART -->|250ms sched_sample| FLAME
-    SNAP -->|Rolling 1.5s Snapshots| REWIND
-    UI -->|Two-way serial0_send| UART
+    STATE -->|1.5s Rolling Buffer| SCRUB
+    UI -->|serial0_send| UART
 ```
 
 ---
 
-## ✨ Core Engineering Highlights
+## Kernel Internals
 
-* **Bare-Metal 32-bit Rust Kernel (`no_std`):** Custom Multiboot2 bootstrap (`boot.asm`), flat GDT, 256-entry IDT, 8259 PIC remapping, and 100 Hz PIT timer. Verified via `objdump -d` to contain **zero SSE, AVX, or 64-bit instructions**.
-* **32-bit Paging & Live `CR3` Page-Table Walker:** Identity-maps the first 16 MiB plus high-MMIO framebuffer memory (`0xFD000000`). The frontend reads guest RAM directly via `v86` to walk `Linear Addr → Page Directory → Page Table → Physical Frame` live.
-* **Graphical Desktop & Fixed-Point 3D Rasterizer:** Double-buffered `1024×768×32bpp` linear framebuffer, PS/2 mouse driver (IRQ 12), overlapping draggable windows, and a pure-Rust **3D wireframe torus** powered by 16.16 fixed-point integer math and a `const` 256-entry trig LUT.
-* **Preemptive Round-Robin Multitasking:** Hardware IRQ 0 context-switching across an 8-slot TCB table (`wm_desktop`, `idle`, `bg_telemetry`, and dynamic `cpu_hog` workers) with deadlock-free `without_interrupts` spinlock guards and a live **CPU Flamegraph**.
-* **Hardware Time-Travel Scrubber:** Captures full VM state snapshots into a bounded 10-snapshot `ArrayBuffer` ring buffer. Trigger a Page Fault (`#PF`), pause the CPU, and scrub backward in time to inspect the exact **Hex Memory Diff** right before the crash.
+### 1. Physical Memory Layout
+```text
+0x00000000 - 0x000FFFFF  (1 MiB)   BIOS, IVT, VGA Text Buffer (0xB8000), Reserved
+0x00100000 - _kernel_end (~200 KiB) ELF32 Kernel (.multiboot, .text, .rodata, .data, .bss)
+0x00400000 - 0x00600000  (2 MiB)   Kernel Heap (GlobalAlloc)
+0x00800000 - 0x00C00000  (4 MiB)   Dedicated Framebuffer Backbuffer (1024x768x32)
+0xFD000000 - 0xFD300000  (3 MiB)   Bochs VBE Linear Framebuffer (mapped via Multiboot2 Tag 8)
+```
 
----
+### 2. Preemptive Context Switch Frame (`IRQ 0`)
+On every 100 Hz PIT tick, `boot/isr.asm` constructs a deterministic stack frame before invoking `timer_schedule_handler(current_esp: u32) -> u32`. Returning a new `ESP` transparently switches execution contexts on `iretd`:
 
-## 🗺️ Physical Memory Map
+```text
+High Address  +------------------+
+              | EFLAGS (0x0202)  |  <-- Pushed by x86 CPU on interrupt
+              | CS     (0x0008)  |
+              | EIP              |
+              +------------------+
+              | Error Code (0)   |  <-- Pushed by ISR stub
+              | Vector     (32)  |
+              +------------------+
+              | EAX, ECX, EDX... |  <-- Pushed by pusha (32 bytes)
+Low Address   | EDI (ESP ->)     |  <-- Passed as current_esp to Rust scheduler
+              +------------------+
+```
 
-| Physical Address Range | Size | Purpose |
-| :--- | :--- | :--- |
-| `0x00000000 – 0x000FFFFF` | 1 MiB | BIOS, IVT, VGA Text Buffer (`0xB8000`), Reserved |
-| `0x00100000 – _kernel_end` | ~200 KiB | Bare-Metal Rust Kernel (`.multiboot`, `.text`, `.rodata`, `.data`, `.bss`) |
-| `0x00400000 – 0x00600000` | 2 MiB | Kernel Heap (`GlobalAlloc` coalescing free-list) |
-| `0x00800000 – 0x00C00000` | 4 MiB | Double-Buffered Framebuffer Backbuffer (`1024×768×32bpp`) |
-| `0xFD000000+` | ~3 MiB | High-MMIO Bochs VBE Linear Framebuffer (dynamically mapped via Multiboot2 Tag 8) |
+All shared kernel structures (`SERIAL`, `VGA`, `HEAP`, `TRACKED_ALLOCS`) are guarded via `without_interrupts(|| ...)` to prevent IRQ 0 preemption deadlocks.
 
----
-
-## 🎮 Interactive Shell & Chaos Controls
-
-All commands work via both the **PS/2 Keyboard** inside the OS Terminal and **COM1 Serial** from the Silicon Workbench:
-
-| Command / Chaos Button | What Happens Under the Hood |
-| :--- | :--- |
-| `Run Auto-Demo` (UI) | Runs a 15-second scripted showcase: `sysinfo` → `alloc 16` → `spawn hog` ×2 → `fault pf` → Time-Travel Rewind → cleanup. |
-| `alloc <kb>` / `free <id>` | Allocates real heap pages (filled with `0xDEADBEEF` + ASCII tag) so the **Hex Memory Diff** lights up in emerald/amber. |
-| `spawn hog` / `kill <pid>` | Spawns/kills preemptive prime-crunching worker tasks to visibly spike the **CPU Flamegraph** and `CS/sec` counter. |
-| `fault pf` / `fault div0` | Triggers a real CPU Page Fault (`CR2 = 0xC0DE0000`) or `#DE` exception; caught by the IDT, logged with registers, and recovered cleanly. |
-| `poke <addr> <byte>` | Writes a raw byte directly into safe heap/VGA memory to test live hardware memory diffing. |
-| `sysinfo` / `resume` / `ps` | Prints kernel specs, portfolio card, or active TCB task table inside the graphical Terminal. |
-| `panic` (BSOD) | Halts interrupts, renders a crimson **Kernel Panic** register dump on the framebuffer, and surfaces a 1-click **Reboot OS** button. |
-
----
-
-## 📐 Engineering Trade-offs (ADRs)
-
-1. **Why 32-bit `i686` instead of `x86_64`?**
-   `v86` emulates a 32-bit x86 CPU. Targeting `i686-unknown-none` with `build-std = ["core", "alloc"]` enables native browser boot in ~2 seconds with zero server-side VM hosting costs.
-2. **Why direct `v86` memory reads instead of streaming RAM over COM1?**
-   UART COM1 (`115200` baud) would bottleneck on raw memory dumps. Keeping COM1 strictly for lightweight NDJSON control events (`sched_sample`, `exception`, `heap_alloc`) while reading guest RAM directly via `emulator.read_memory()` gives zero-overhead 250ms hex diffs and live `CR3` page-table walks.
-3. **Why 16.16 fixed-point math for the 3D Torus?**
-   Enabling x87/SSE in a bare-metal kernel requires saving/restoring FPU state (`fxsave`/`fxrstor`) on every IRQ 0 context switch. Fixed-point integer math keeps context switches tiny, fast, and 100% deterministic.
-4. **Why cap Time-Travel at 10 snapshots?**
-   Each `v86` `save_state()` buffer is ~32–40 MiB. Storing snapshots in a bounded `useRef` ring buffer (dropping old `ArrayBuffer`s for GC) prevents Chrome tab OOMs while keeping instant rewind smooth.
+### 3. Dual-Path Introspection Protocol
+Streaming raw memory dumps over 115200-baud UART bottlenecks the guest. X-Ray OS splits observability into two planes:
+* **Control Plane (COM1 `0x3F8` NDJSON):** Lightweight events only (`boot`, `paging_ready`, `fb_ready`, `heap_alloc`, `heap_free`, `exception`, `reg_snapshot`, and 250ms aggregated `sched_sample`).
+* **Data Plane (Direct `v86` RAM Read):** The frontend polls `emulator.read_memory(physAddr, len)` directly to power the 250ms **Hex Memory Diff** and the live 2-level **CR3 Page-Table Walker** (`vaddr >> 22` -> PDE -> `(vaddr >> 12) & 0x3FF` -> PTE -> Physical Frame).
 
 ---
 
-## 🚀 Local Build & Development
+## Verification & Binary Audits
+
+The build pipeline enforces strict bare-metal invariants before generating `kernel.iso`:
+
+```bash
+# 1. Verify Multiboot2 header compliance (must exit 0)
+grub-file --is-x86-multiboot2 build/kernel.bin
+
+# 2. Audit .text for zero SSE, AVX, or 64-bit instructions
+objdump -d -j .text build/kernel.bin | grep -E "xmm|ymm|zmm|%r[a-z0-9]{2}" || echo "CLEAN_I686_NO_SSE_64BIT"
+
+# 3. Headless QEMU boot & COM1 telemetry verification
+qemu-system-i386 -cdrom build/kernel.iso -nographic -serial mon:stdio -no-reboot
+```
+
+---
+
+## Engineering Trade-offs & Explicit Non-Goals
+
+* **Fixed-Point 3D Math (16.16 `i32`):** The 3D wireframe torus (`src/torus.rs`) uses a `const` 256-entry integer sine LUT instead of `f32`/`libm`. This avoids enabling x87/SSE and eliminates `fxsave`/`fxrstor` overhead on every context switch.
+* **Bounded Time-Travel Ring Buffer:** Each `v86` `save_state()` snapshot is ~32–40 MiB. Snapshots are stored in a 10-entry `useRef` ring buffer (outside React/Zustand state) so old `ArrayBuffer`s are garbage-collected cleanly without OOMing the browser tab.
+* **Non-Goals:** Ring 3 userspace isolation, SMP (multi-core APIC), and persistent disk filesystems are intentionally out of scope for v1 to keep the kernel auditable, deterministic, and sub-2-second bootable in WebAssembly.
+
+---
+
+## Local Build & Run
 
 ### Prerequisites (WSL2 Ubuntu / Linux)
 ```bash
 sudo apt update && sudo apt install -y nasm grub-pc-bin grub-common xorriso mtools qemu-system-x86
 ```
 
-### 1. Download `v86` WASM & BIOS Assets
+### Build & Launch
 ```bash
+# 1. Fetch v86 WASM & BIOS binaries
 ./scripts/setup-v86.sh
-```
 
-### 2. Compile the Rust Kernel & Build `kernel.iso`
-```bash
+# 2. Compile Rust kernel, audit ELF32, and build web/public/os/kernel.iso
 ./scripts/build.sh
-# Optional: boot natively in QEMU to inspect COM1 NDJSON output
-./scripts/build.sh --qemu
-```
 
-### 3. Launch the Silicon Debugger UI
-```bash
-cd web
-npm install
-npm run dev
+# 3. Run the Silicon Workbench frontend
+cd web && npm install && npm run dev
 ```
-Open `http://localhost:5173` and click **Run Auto-Demo**.
 
 ---
 
-## 📦 Deployment
+## License
 
-The frontend is 100% static (the entire OS runs client-side in WebAssembly). Deploy `web/` directly to **Vercel** or **Cloudflare Pages**—`web/vercel.json` is pre-configured with `application/wasm` and `application/octet-stream` headers for `v86.wasm` and `kernel.iso`.
+This project is licensed under the **MIT License** — see the [LICENSE](./LICENSE) file for details.
