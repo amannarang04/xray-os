@@ -21,6 +21,7 @@ pub mod memory;
 pub mod mouse;
 pub mod paging;
 pub mod pic;
+pub mod ramfs;
 pub mod sched;
 pub mod serial;
 pub mod torus;
@@ -562,19 +563,194 @@ fn execute_command(
         telemetry_frame!(
             ts_ms,
             "cmd_reply",
-            "\"cmd\":\"help\",\"ok\":true,\"msg\":\"Commands: help, sysinfo, resume, panic, ping, status, memmap, regs, ps, spawn hog, kill <pid>, alloc <kb>, free <id|last>, fault <div0|pf>, poke <hex_addr> <hex_byte>, vga <text>, clear\""
+            "\"cmd\":\"help\",\"ok\":true,\"msg\":\"Commands: help, sysinfo, resume, panic, ls, cat <file>, touch <file>, write <file> <text>, rm <file>, ps, spawn hog, kill <pid>, alloc <kb>, free <id|last>, regs, fault <div0|pf>, poke <addr> <byte>, clear\""
         );
         vga::with_vga(|vga| {
             vga.set_color(VgaColor::LightCyan, VgaColor::Black);
             let _ = writeln!(
                 vga,
-                "Commands: help, sysinfo, resume, panic, ps, spawn hog, kill <pid>"
+                "FS:     ls, cat <file>, touch <file>, write <file> <text>, rm <file>"
             );
             let _ = writeln!(
                 vga,
-                "          alloc <kb>, free <id|last>, regs, fault <div0|pf>, poke"
+                "Kernel: sysinfo, resume, panic, ps, spawn hog, kill <pid>, regs"
+            );
+            let _ = writeln!(
+                vga,
+                "Debug:  alloc <kb>, free <id|last>, fault <div0|pf>, poke, clear"
             );
         });
+    } else if cmd == "ls" {
+        let entries = ramfs::list();
+        vga::with_vga(|vga| {
+            vga.set_color(VgaColor::LightCyan, VgaColor::Black);
+            let _ = writeln!(vga, "SIZE (B)   NAME");
+            vga.set_color(VgaColor::LightGray, VgaColor::Black);
+            for (name, size) in entries.iter() {
+                let _ = writeln!(vga, "{:<10} {}", size, name);
+            }
+        });
+        telemetry_frame!(
+            ts_ms,
+            "cmd_reply",
+            "\"cmd\":\"ls\",\"ok\":true,\"msg\":\"Listed {} files in RAMFS\"",
+            entries.len()
+        );
+    } else if let Some(arg) = cmd.strip_prefix("cat ") {
+        let filename = arg.trim();
+        match ramfs::read(filename) {
+            Some(bytes) => {
+                let text = core::str::from_utf8(&bytes).unwrap_or("<binary>");
+                vga::with_vga(|vga| {
+                    vga.set_color(VgaColor::White, VgaColor::Black);
+                    let _ = writeln!(vga, "--- {} ({} B) ---", filename, bytes.len());
+                    vga.set_color(VgaColor::LightGray, VgaColor::Black);
+                    let _ = writeln!(vga, "{}", text);
+                });
+                telemetry_frame!(
+                    ts_ms,
+                    "cmd_reply",
+                    "\"cmd\":\"cat\",\"ok\":true,\"msg\":\"Read {} ({} bytes)\"",
+                    JsonEscaped(filename),
+                    bytes.len()
+                );
+            }
+            None => {
+                vga::with_vga(|vga| {
+                    vga.set_color(VgaColor::LightRed, VgaColor::Black);
+                    let _ = writeln!(vga, "[RAMFS] cat: '{}': No such file", filename);
+                });
+                telemetry_frame!(
+                    ts_ms,
+                    "cmd_reply",
+                    "\"cmd\":\"cat\",\"ok\":false,\"msg\":\"File not found: {}\"",
+                    JsonEscaped(filename)
+                );
+            }
+        }
+    } else if let Some(arg) = cmd.strip_prefix("touch ") {
+        let filename = arg.trim();
+        match ramfs::touch(filename) {
+            Ok((size, created)) => {
+                telemetry_frame!(
+                    ts_ms,
+                    "fs_event",
+                    "\"op\":\"touch\",\"file\":\"{}\",\"size\":{}",
+                    JsonEscaped(filename),
+                    size
+                );
+                telemetry_frame!(
+                    ts_ms,
+                    "cmd_reply",
+                    "\"cmd\":\"touch\",\"ok\":true,\"msg\":\"{} '{}' ({} bytes)\"",
+                    if created { "Created" } else { "Touched" },
+                    JsonEscaped(filename),
+                    size
+                );
+                vga::with_vga(|vga| {
+                    vga.set_color(VgaColor::LightGreen, VgaColor::Black);
+                    let _ = writeln!(vga, "[RAMFS] touch {} ({} B)", filename, size);
+                });
+            }
+            Err(err) => {
+                vga::with_vga(|vga| {
+                    vga.set_color(VgaColor::LightRed, VgaColor::Black);
+                    let _ = writeln!(vga, "[RAMFS] touch error: {}", err);
+                });
+                telemetry_frame!(
+                    ts_ms,
+                    "cmd_reply",
+                    "\"cmd\":\"touch\",\"ok\":false,\"msg\":\"{}\"",
+                    JsonEscaped(err)
+                );
+            }
+        }
+    } else if let Some(arg) = cmd.strip_prefix("write ") {
+        let trimmed = arg.trim_start();
+        let mut split_idx = trimmed.len();
+        for (idx, b) in trimmed.bytes().enumerate() {
+            if b == b' ' || b == b'\t' {
+                split_idx = idx;
+                break;
+            }
+        }
+        let filename = &trimmed[..split_idx];
+        let content = if split_idx < trimmed.len() {
+            trimmed[split_idx + 1..].trim_start_matches([' ', '\t'])
+        } else {
+            ""
+        };
+
+        match ramfs::write(filename, content.as_bytes()) {
+            Ok(size) => {
+                telemetry_frame!(
+                    ts_ms,
+                    "fs_event",
+                    "\"op\":\"write\",\"file\":\"{}\",\"size\":{}",
+                    JsonEscaped(filename),
+                    size
+                );
+                telemetry_frame!(
+                    ts_ms,
+                    "cmd_reply",
+                    "\"cmd\":\"write\",\"ok\":true,\"msg\":\"Wrote {} bytes to '{}'\"",
+                    size,
+                    JsonEscaped(filename)
+                );
+                vga::with_vga(|vga| {
+                    vga.set_color(VgaColor::LightGreen, VgaColor::Black);
+                    let _ = writeln!(vga, "[RAMFS] write {} ({} B)", filename, size);
+                });
+            }
+            Err(err) => {
+                vga::with_vga(|vga| {
+                    vga.set_color(VgaColor::LightRed, VgaColor::Black);
+                    let _ = writeln!(vga, "[RAMFS] write error: {}", err);
+                });
+                telemetry_frame!(
+                    ts_ms,
+                    "cmd_reply",
+                    "\"cmd\":\"write\",\"ok\":false,\"msg\":\"{}\"",
+                    JsonEscaped(err)
+                );
+            }
+        }
+    } else if let Some(arg) = cmd.strip_prefix("rm ") {
+        let filename = arg.trim();
+        match ramfs::remove(filename) {
+            Ok(prev_size) => {
+                telemetry_frame!(
+                    ts_ms,
+                    "fs_event",
+                    "\"op\":\"rm\",\"file\":\"{}\",\"size\":{}",
+                    JsonEscaped(filename),
+                    prev_size
+                );
+                telemetry_frame!(
+                    ts_ms,
+                    "cmd_reply",
+                    "\"cmd\":\"rm\",\"ok\":true,\"msg\":\"Removed '{}' ({} bytes freed)\"",
+                    JsonEscaped(filename),
+                    prev_size
+                );
+                vga::with_vga(|vga| {
+                    vga.set_color(VgaColor::Brown, VgaColor::Black);
+                    let _ = writeln!(vga, "[RAMFS] rm {} ({} B)", filename, prev_size);
+                });
+            }
+            Err(err) => {
+                vga::with_vga(|vga| {
+                    vga.set_color(VgaColor::LightRed, VgaColor::Black);
+                    let _ = writeln!(vga, "[RAMFS] rm error: {}", err);
+                });
+                telemetry_frame!(
+                    ts_ms,
+                    "cmd_reply",
+                    "\"cmd\":\"rm\",\"ok\":false,\"msg\":\"{}\"",
+                    JsonEscaped(err)
+                );
+            }
+        }
     } else if cmd == "sysinfo" {
         let vendor = core::str::from_utf8(&cpu.vendor).unwrap_or("Unknown").trim();
         let cr3 = io::read_cr3();
@@ -1043,6 +1219,7 @@ pub extern "C" fn kmain(magic: u32, mbi_addr: u32) -> ! {
     );
     let cr3 = paging::init();
     heap::init();
+    ramfs::init();
 
     // Map high MMIO Linear Framebuffer BEFORE touching any pixels or enabling GUI
     let mut gfx_fb: Option<Framebuffer> = None;

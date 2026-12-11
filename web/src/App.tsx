@@ -1,13 +1,17 @@
-import { useRef } from 'react';
+import { useCallback, useRef } from 'react';
+import { MobileGuard } from './components/MobileGuard';
 import { OsViewport } from './components/OsViewport';
 import { TelemetryPane } from './components/TelemetryPane';
 import { TimeTravelBar } from './components/TimeTravelBar';
 import { TopBar } from './components/TopBar';
 import { useAutoDemo } from './hooks/useAutoDemo';
 import { useV86 } from './hooks/useV86';
+import { useXrayStore } from './store/xrayStore';
 
 export function App() {
   const screenContainerRef = useRef<HTMLDivElement | null>(null);
+  const wasRunningBeforeReplayRef = useRef<boolean>(false);
+
   const {
     status,
     togglePause,
@@ -33,11 +37,36 @@ export function App() {
     togglePause,
   });
 
+  const handlePauseForReplay = useCallback(() => {
+    stopDemo();
+    const curr = useXrayStore.getState().status;
+    if (curr === 'running' || curr === 'booting') {
+      wasRunningBeforeReplayRef.current = true;
+      togglePause();
+    } else {
+      wasRunningBeforeReplayRef.current = false;
+    }
+  }, [stopDemo, togglePause]);
+
+  const handleExitReplay = useCallback(() => {
+    useXrayStore.getState().exitReplayMode();
+    if (
+      wasRunningBeforeReplayRef.current &&
+      useXrayStore.getState().status === 'paused' &&
+      !useXrayStore.getState().panicked
+    ) {
+      togglePause();
+    }
+    wasRunningBeforeReplayRef.current = false;
+  }, [togglePause]);
+
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#05070b] text-zinc-100">
+    <div className="flex min-h-screen w-full flex-col bg-[#05070b] text-zinc-100 lg:h-screen lg:w-screen lg:overflow-hidden">
+      <MobileGuard />
       <TopBar
         onTogglePause={togglePause}
         onReset={resetVm}
+        onPauseForReplay={handlePauseForReplay}
         demoRunning={demoRunning}
         demoStepLabel={demoStepLabel}
         onStartDemo={startDemo}
@@ -51,7 +80,11 @@ export function App() {
           demoCompleteToast={demoCompleteToast}
           onDismissToast={dismissDemoToast}
         />
-        <TelemetryPane onSendSerial={sendSerial} readMemory={readMemory} />
+        <TelemetryPane
+          onSendSerial={sendSerial}
+          onExitReplay={handleExitReplay}
+          readMemory={readMemory}
+        />
       </main>
       <TimeTravelBar
         onTogglePause={togglePause}

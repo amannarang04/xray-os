@@ -2,9 +2,10 @@ import { RefObject, useCallback, useEffect, useRef } from 'react';
 import { useXrayStore } from '../store/xrayStore';
 import { SnapshotMeta, V86Instance } from '../types/telemetry';
 
-interface AssetCheck {
+interface AssetDescriptor {
   url: string;
   label: string;
+  estimatedBytes: number;
   hint: string;
 }
 
@@ -16,47 +17,88 @@ const GUEST_MEMORY_SIZE = 32 * 1024 * 1024;
 const MAX_SNAPSHOTS = 10;
 const AUTO_SNAPSHOT_MS = 1500;
 
-const REQUIRED_ASSETS: AssetCheck[] = [
-  {
-    url: '/v86/libv86.js',
-    label: 'libv86.js',
-    hint: 'Run ./scripts/setup-v86.sh to fetch v86 runtime assets.',
-  },
+const PRELOAD_ASSETS: AssetDescriptor[] = [
   {
     url: '/v86/v86.wasm',
     label: 'v86.wasm',
+    estimatedBytes: 1_418_156,
     hint: 'Run ./scripts/setup-v86.sh to fetch v86 WebAssembly binary.',
   },
   {
     url: '/v86/seabios.bin',
     label: 'seabios.bin',
+    estimatedBytes: 131_072,
     hint: 'Run ./scripts/setup-v86.sh to fetch SeaBIOS ROM.',
   },
   {
     url: '/v86/vgabios.bin',
     label: 'vgabios.bin',
+    estimatedBytes: 36_352,
     hint: 'Run ./scripts/setup-v86.sh to fetch VGA BIOS ROM.',
   },
   {
     url: '/os/kernel.iso',
     label: 'kernel.iso',
+    estimatedBytes: 5_437_440,
     hint: 'Run ./scripts/build.sh on WSL2 Ubuntu to compile the Rust kernel ISO.',
   },
 ];
 
-async function verifyRequiredAssets(): Promise<string | null> {
-  for (const asset of REQUIRED_ASSETS) {
-    try {
-      const res = await fetch(asset.url, { method: 'HEAD', cache: 'no-store' });
-      const contentType = res.headers.get('content-type') ?? '';
-      if (!res.ok || contentType.includes('text/html')) {
-        return `Missing ${asset.label} (${asset.url}). ${asset.hint}`;
-      }
-    } catch {
-      return `Unable to fetch ${asset.label} (${asset.url}). ${asset.hint}`;
+function formatMb(bytes: number): string {
+  return (bytes / (1024 * 1024)).toFixed(1);
+}
+
+async function streamFetchAsset(
+  asset: AssetDescriptor,
+  signal: AbortSignal,
+  onChunk: (chunkBytes: number, assetTotalBytes: number) => void
+): Promise<{ buffer: ArrayBuffer; totalBytes: number }> {
+  let res: Response;
+  try {
+    res = await fetch(asset.url, { signal });
+  } catch (err) {
+    if (signal.aborted) {
+      throw err;
+    }
+    throw new Error(`Unable to fetch ${asset.label} (${asset.url}). ${asset.hint}`);
+  }
+
+  const contentType = res.headers.get('content-type') ?? '';
+  if (!res.ok || contentType.includes('text/html')) {
+    throw new Error(`Missing ${asset.label} (${asset.url}). ${asset.hint}`);
+  }
+
+  const headerLen = Number(res.headers.get('content-length') ?? '0');
+  const assetTotal = Number.isFinite(headerLen) && headerLen > 0 ? headerLen : asset.estimatedBytes;
+
+  if (!res.body) {
+    const buffer = await res.arrayBuffer();
+    onChunk(buffer.byteLength, buffer.byteLength);
+    return { buffer, totalBytes: buffer.byteLength };
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value && value.byteLength > 0) {
+      chunks.push(value);
+      received += value.byteLength;
+      onChunk(value.byteLength, Math.max(assetTotal, received));
     }
   }
-  return null;
+
+  const combined = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  return { buffer: combined.buffer, totalBytes: received };
 }
 
 async function ensureV86Loaded(): Promise<void> {
@@ -79,7 +121,11 @@ async function ensureV86Loaded(): Promise<void> {
       const onErr = () => {
         existing.removeEventListener('load', onLoad);
         existing.removeEventListener('error', onErr);
-        reject(new Error('Failed to load /v86/libv86.js'));
+        reject(
+          new Error(
+            'Failed to load /v86/libv86.js. Run ./scripts/setup-v86.sh to fetch v86 runtime assets.'
+          )
+        );
       };
       existing.addEventListener('load', onLoad);
       existing.addEventListener('error', onErr);
@@ -90,7 +136,12 @@ async function ensureV86Loaded(): Promise<void> {
     script.src = '/v86/libv86.js';
     script.async = true;
     script.onload = () => resolve();
-    script.onerror = () => reject(new Error('Failed to load /v86/libv86.js'));
+    script.onerror = () =>
+      reject(
+        new Error(
+          'Failed to load /v86/libv86.js. Run ./scripts/setup-v86.sh to fetch v86 runtime assets.'
+        )
+      );
     document.head.appendChild(script);
   });
 }
@@ -169,7 +220,6 @@ export function useV86(screenContainerRef: RefObject<HTMLDivElement | null>) {
     }
 
     try {
-      // Pause VM cleanly before restoring state
       const current = useXrayStore.getState().status;
       if (current === 'running' || current === 'booting') {
         if (bootStartRef.current !== null) {
@@ -180,7 +230,6 @@ export function useV86(screenContainerRef: RefObject<HTMLDivElement | null>) {
       await emu.stop();
       useXrayStore.getState().setStatus('paused');
 
-      // Verify ArrayBuffer is non-detached and restore
       if (snap.buffer.byteLength === 0) return false;
       await emu.restore_state(snap.buffer);
 
@@ -213,7 +262,6 @@ export function useV86(screenContainerRef: RefObject<HTMLDivElement | null>) {
     } else if (idx === -1) {
       await restoreSnapshot(list[list.length - 1].id);
     } else {
-      // Already on oldest snapshot in buffer; re-apply it cleanly
       await restoreSnapshot(list[0].id);
     }
   }, [restoreSnapshot]);
@@ -221,10 +269,13 @@ export function useV86(screenContainerRef: RefObject<HTMLDivElement | null>) {
   useEffect(() => {
     let cancelled = false;
     let emulatorLoaded = false;
+    let wasmObjectUrl: string | null = null;
     let instance: V86Instance | null = null;
+    const abortController = new AbortController();
     const decoder = new TextDecoder('utf-8', { fatal: false });
 
     const setStatus = useXrayStore.getState().setStatus;
+    const setBootProgress = useXrayStore.getState().setBootProgress;
     const setError = useXrayStore.getState().setError;
     const addBytesRx = useXrayStore.getState().addBytesRx;
     const pushTelemetryLine = useXrayStore.getState().pushTelemetryLine;
@@ -270,12 +321,16 @@ export function useV86(screenContainerRef: RefObject<HTMLDivElement | null>) {
       setStatus('loading');
       setError(null);
 
-      const missingError = await verifyRequiredAssets();
-      if (cancelled) return;
-      if (missingError) {
-        setError(missingError);
-        return;
-      }
+      const estimatedTotals = PRELOAD_ASSETS.map((a) => a.estimatedBytes);
+      let aggregateLoaded = 0;
+
+      setBootProgress({
+        stage: 'fetching_assets',
+        percent: 2,
+        statusText: 'Loading v86 JavaScript engine...',
+        bytesLoaded: 0,
+        bytesTotal: estimatedTotals.reduce((a, b) => a + b, 0),
+      });
 
       try {
         await ensureV86Loaded();
@@ -283,6 +338,47 @@ export function useV86(screenContainerRef: RefObject<HTMLDivElement | null>) {
         if (!cancelled) {
           setError(
             err instanceof Error ? err.message : 'Unable to initialize v86 script.'
+          );
+        }
+        return;
+      }
+
+      if (cancelled) return;
+
+      const buffers: ArrayBuffer[] = [];
+
+      try {
+        for (let i = 0; i < PRELOAD_ASSETS.length; i++) {
+          const asset = PRELOAD_ASSETS[i];
+          const fetched = await streamFetchAsset(
+            asset,
+            abortController.signal,
+            (chunkBytes, assetTotalBytes) => {
+              if (cancelled) return;
+              aggregateLoaded += chunkBytes;
+              estimatedTotals[i] = assetTotalBytes;
+              const totalBytes = Math.max(
+                estimatedTotals.reduce((a, b) => a + b, 0),
+                aggregateLoaded
+              );
+              const pct = Math.min(90, Math.max(4, Math.round((aggregateLoaded / totalBytes) * 90)));
+              setBootProgress({
+                stage: 'fetching_assets',
+                percent: pct,
+                statusText: `Fetching ${asset.label} (${formatMb(aggregateLoaded)} / ${formatMb(totalBytes)} MB)...`,
+                bytesLoaded: aggregateLoaded,
+                bytesTotal: totalBytes,
+              });
+            }
+          );
+          if (cancelled) return;
+          estimatedTotals[i] = fetched.totalBytes;
+          buffers.push(fetched.buffer);
+        }
+      } catch (err) {
+        if (!cancelled && !abortController.signal.aborted) {
+          setError(
+            err instanceof Error ? err.message : 'Failed to fetch OS boot assets.'
           );
         }
         return;
@@ -304,6 +400,19 @@ export function useV86(screenContainerRef: RefObject<HTMLDivElement | null>) {
         return;
       }
 
+      const finalTotalBytes = estimatedTotals.reduce((a, b) => a + b, 0);
+      setBootProgress({
+        stage: 'booting_vm',
+        percent: 92,
+        statusText: 'Booting GRUB2 -> Multiboot2 Ring 0 Kernel...',
+        bytesLoaded: aggregateLoaded,
+        bytesTotal: finalTotalBytes,
+      });
+
+      const [wasmBuffer, biosBuffer, vgaBiosBuffer, isoBuffer] = buffers;
+      const wasmBlob = new Blob([wasmBuffer], { type: 'application/wasm' });
+      wasmObjectUrl = URL.createObjectURL(wasmBlob);
+
       setStatus('booting');
       bootStartRef.current = Date.now();
       pausedElapsedRef.current = 0;
@@ -313,19 +422,23 @@ export function useV86(screenContainerRef: RefObject<HTMLDivElement | null>) {
       nextSnapIdRef.current = 1;
 
       instance = new V86Ctor({
-        wasm_path: '/v86/v86.wasm',
+        wasm_path: wasmObjectUrl,
         memory_size: GUEST_MEMORY_SIZE,
         vga_memory_size: 2 * 1024 * 1024,
         screen_container: container,
-        bios: { url: '/v86/seabios.bin' },
-        vga_bios: { url: '/v86/vgabios.bin' },
-        cdrom: { url: '/os/kernel.iso' },
+        bios: { buffer: biosBuffer },
+        vga_bios: { buffer: vgaBiosBuffer },
+        cdrom: { buffer: isoBuffer },
         autostart: true,
       });
 
       const onLoaded = () => {
         emulatorLoaded = true;
         emulatorReadyRef.current = !cancelled;
+        if (wasmObjectUrl) {
+          URL.revokeObjectURL(wasmObjectUrl);
+          wasmObjectUrl = null;
+        }
         if (cancelled) {
           void instance?.destroy?.();
         }
@@ -340,9 +453,14 @@ export function useV86(screenContainerRef: RefObject<HTMLDivElement | null>) {
 
     return () => {
       cancelled = true;
+      abortController.abort();
       emulatorReadyRef.current = false;
       snapshotsRef.current = [];
       window.clearInterval(metricsTimer);
+      if (wasmObjectUrl) {
+        URL.revokeObjectURL(wasmObjectUrl);
+        wasmObjectUrl = null;
+      }
       if (instance) {
         try {
           instance.remove_listener('serial0-output-byte', onSerialByte);

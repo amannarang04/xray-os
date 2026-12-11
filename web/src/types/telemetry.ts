@@ -6,6 +6,21 @@ export type EmulatorStatus =
   | 'paused'
   | 'error';
 
+export type BootStage =
+  | 'idle'
+  | 'fetching_assets'
+  | 'booting_vm'
+  | 'ready'
+  | 'error';
+
+export interface BootProgress {
+  stage: BootStage;
+  percent: number;
+  statusText: string;
+  bytesLoaded: number;
+  bytesTotal: number;
+}
+
 export interface BootEvent {
   type: 'boot';
   seq: number;
@@ -164,6 +179,15 @@ export interface HeapFreeEvent {
   size: number;
 }
 
+export interface FsEvent {
+  type: 'fs_event';
+  seq: number;
+  ts: number;
+  op: 'touch' | 'write' | 'rm' | string;
+  file: string;
+  size: number;
+}
+
 export interface RegisterMap {
   eax: string;
   ebx: string;
@@ -225,6 +249,7 @@ export type TelemetryEvent =
   | FbReadyEvent
   | HeapAllocEvent
   | HeapFreeEvent
+  | FsEvent
   | RegSnapshotEvent
   | SchedSampleEvent;
 
@@ -574,6 +599,20 @@ export function parseTelemetryLine(rawLine: string): TelemetryEvent | null {
       return null;
     }
 
+    case 'fs_event': {
+      if (isString(parsed.op) && isString(parsed.file) && isNumber(parsed.size)) {
+        return {
+          type: 'fs_event',
+          seq,
+          ts,
+          op: parsed.op,
+          file: parsed.file,
+          size: parsed.size,
+        };
+      }
+      return null;
+    }
+
     case 'reg_snapshot': {
       if (
         isString(parsed.eax) &&
@@ -650,14 +689,79 @@ export function parseTelemetryLine(rawLine: string): TelemetryEvent | null {
   }
 }
 
+/**
+ * Validates and parses an exported trace JSON file (supports either a direct JSON
+ * array of telemetry frames or `{ events: [...] }` exported by TopBar).
+ */
+export function parseImportedTraceJson(rawText: string): TelemetryLogEntry[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error('Invalid JSON syntax in trace file.');
+  }
+
+  let items: unknown[];
+  if (Array.isArray(parsed)) {
+    items = parsed;
+  } else if (isRecord(parsed) && Array.isArray(parsed.events)) {
+    items = parsed.events;
+  } else {
+    throw new Error('Trace file must be a JSON array of frames or an object with an "events" array.');
+  }
+
+  if (items.length === 0) {
+    throw new Error('Trace file contains zero telemetry frames.');
+  }
+
+  const entries: TelemetryLogEntry[] = [];
+  const baseTs = Date.now();
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (isRecord(item) && isString(item.raw) && Object.keys(item).length === 1) {
+      entries.push({
+        id: `replay-raw-${i + 1}`,
+        receivedAt: baseTs + i,
+        raw: item.raw,
+        kind: 'raw',
+      });
+      continue;
+    }
+
+    const serialized = JSON.stringify(item);
+    const event = parseTelemetryLine(serialized);
+    if (!event) {
+      throw new Error(`Invalid telemetry frame at index ${i}.`);
+    }
+    entries.push({
+      id: `replay-evt-${i + 1}`,
+      receivedAt: baseTs + i,
+      raw: serialized,
+      kind: 'event',
+      event,
+    });
+  }
+
+  return entries;
+}
+
+export interface V86BufferSource {
+  buffer: ArrayBuffer;
+}
+
+export interface V86UrlSource {
+  url: string;
+}
+
 export interface V86Config {
   wasm_path: string;
   memory_size: number;
   vga_memory_size: number;
   screen_container: HTMLElement | null;
-  bios: { url: string };
-  vga_bios: { url: string };
-  cdrom: { url: string };
+  bios: V86UrlSource | V86BufferSource;
+  vga_bios: V86UrlSource | V86BufferSource;
+  cdrom: V86UrlSource | V86BufferSource;
   autostart: boolean;
 }
 

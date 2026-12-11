@@ -3,10 +3,12 @@ import {
   ArrowDownToLine,
   Cpu,
   Flame,
+  History,
   Plus,
   Send,
   Terminal,
   Trash2,
+  X,
   Zap,
 } from 'lucide-react';
 import { useXrayStore } from '../store/xrayStore';
@@ -18,12 +20,14 @@ import { RegistersPanel } from './RegistersPanel';
 
 interface TelemetryPaneProps {
   onSendSerial: (cmd: string) => void;
+  onExitReplay: () => void;
   readMemory: (physAddr: number, length: number) => Uint8Array | null;
 }
 
 const FILTER_OPTIONS: { value: TelemetryFilter; label: string }[] = [
   { value: 'all', label: 'ALL' },
   { value: 'sched_sample', label: 'SCHED' },
+  { value: 'fs_event', label: 'FS' },
   { value: 'exception', label: 'FAULT' },
   { value: 'irq', label: 'IRQ' },
   { value: 'paging_ready', label: 'PAGING' },
@@ -38,13 +42,13 @@ const FILTER_OPTIONS: { value: TelemetryFilter; label: string }[] = [
 ];
 
 const QUICK_COMMANDS = [
+  'ls',
+  'cat README.txt',
   'sysinfo',
   'resume',
   'ps',
   'spawn hog',
   'kill hog',
-  'regs',
-  'alloc 4',
   'help',
 ];
 
@@ -61,6 +65,8 @@ function badgeClassForType(type: TelemetryEvent['type'] | 'raw'): string {
     case 'mem_map':
     case 'heap_alloc':
       return 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300';
+    case 'fs_event':
+      return 'border-teal-500/40 bg-teal-500/15 text-teal-300';
     case 'heap_free':
       return 'border-amber-500/40 bg-amber-500/15 text-amber-300';
     case 'irq':
@@ -105,6 +111,8 @@ function summarizeEvent(event: TelemetryEvent): string {
       return `alloc #${event.id} addr=${event.addr} size=${event.size} B`;
     case 'heap_free':
       return `free #${event.id} addr=${event.addr} size=${event.size} B`;
+    case 'fs_event':
+      return `[${event.op}] ${event.file} (${event.size} B)`;
     case 'log':
       return `[${event.level}/${event.subsystem}] ${event.msg}`;
     case 'heartbeat':
@@ -118,11 +126,18 @@ function summarizeEvent(event: TelemetryEvent): string {
   }
 }
 
-export function TelemetryPane({ onSendSerial, readMemory }: TelemetryPaneProps) {
+export function TelemetryPane({
+  onSendSerial,
+  onExitReplay,
+  readMemory,
+}: TelemetryPaneProps) {
   const entries = useXrayStore((s) => s.entries);
   const filter = useXrayStore((s) => s.filter);
   const autoScroll = useXrayStore((s) => s.autoScroll);
   const status = useXrayStore((s) => s.status);
+  const replayMode = useXrayStore((s) => s.replayMode);
+  const replayFileName = useXrayStore((s) => s.replayFileName);
+  const replayFrameCount = useXrayStore((s) => s.replayFrameCount);
   const commandHistory = useXrayStore((s) => s.commandHistory);
   const activeAllocs = useXrayStore((s) => s.activeAllocs);
   const setFilter = useXrayStore((s) => s.setFilter);
@@ -176,7 +191,7 @@ export function TelemetryPane({ onSendSerial, readMemory }: TelemetryPaneProps) 
     }
   };
 
-  const canSend = status === 'running' || status === 'booting';
+  const canSend = !replayMode && (status === 'running' || status === 'booting');
   const lastAlloc =
     activeAllocs.length > 0 ? activeAllocs[activeAllocs.length - 1] : null;
 
@@ -286,6 +301,29 @@ export function TelemetryPane({ onSendSerial, readMemory }: TelemetryPaneProps) 
           </div>
         )}
       </div>
+
+      {/* Offline Replay Mode Banner */}
+      {replayMode && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/40 bg-amber-950/40 px-3 py-2 font-mono text-xs text-amber-200">
+          <div className="flex items-center gap-2">
+            <History className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <span className="font-semibold tracking-wide text-amber-300">
+              REPLAY MODE
+            </span>
+            <span className="truncate text-[11px] text-amber-100/90">
+              REPLAYING: {replayFileName} ({replayFrameCount} frames)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onExitReplay}
+            className="inline-flex items-center gap-1 rounded border border-amber-400/60 bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-100 transition hover:bg-amber-500/30"
+          >
+            <X className="h-3 w-3" />
+            Exit Replay
+          </button>
+        </div>
+      )}
 
       {/* Quick Chaos Bar */}
       <div className="flex flex-wrap items-center gap-1.5 border-b border-zinc-800/70 bg-[#080b12] px-3 py-2">

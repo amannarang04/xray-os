@@ -1,3 +1,4 @@
+import { ChangeEvent, useRef, useState } from 'react';
 import {
   Activity,
   Clock,
@@ -10,13 +11,15 @@ import {
   RotateCcw,
   Sparkles,
   Square,
+  Upload,
 } from 'lucide-react';
 import { useXrayStore } from '../store/xrayStore';
-import { EmulatorStatus } from '../types/telemetry';
+import { EmulatorStatus, parseImportedTraceJson } from '../types/telemetry';
 
 interface TopBarProps {
   onTogglePause: () => void;
   onReset: () => void;
+  onPauseForReplay: () => void;
   demoRunning: boolean;
   demoStepLabel: string | null;
   onStartDemo: () => void;
@@ -86,6 +89,7 @@ function statusMeta(status: EmulatorStatus, panicked: boolean): {
 export function TopBar({
   onTogglePause,
   onReset,
+  onPauseForReplay,
   demoRunning,
   demoStepLabel,
   onStartDemo,
@@ -93,20 +97,52 @@ export function TopBar({
 }: TopBarProps) {
   const status = useXrayStore((s) => s.status);
   const panicked = useXrayStore((s) => s.panicked);
+  const replayMode = useXrayStore((s) => s.replayMode);
   const bytesPerSec = useXrayStore((s) => s.bytesPerSec);
   const totalBytesRx = useXrayStore((s) => s.totalBytesRx);
   const uptimeMs = useXrayStore((s) => s.uptimeMs);
   const bootInfo = useXrayStore((s) => s.bootInfo);
   const fbInfo = useXrayStore((s) => s.fbInfo);
   const entries = useXrayStore((s) => s.entries);
+  const enterReplayMode = useXrayStore((s) => s.enterReplayMode);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
 
   const meta = statusMeta(status, panicked);
   const kbPerSec = (bytesPerSec / 1024).toFixed(2);
   const canTogglePause =
-    !panicked && (status === 'running' || status === 'booting' || status === 'paused');
+    !panicked &&
+    !replayMode &&
+    (status === 'running' || status === 'booting' || status === 'paused');
   const canReset = status !== 'loading' && status !== 'idle';
   const canDemo =
-    !panicked && (status === 'running' || status === 'booting' || status === 'paused');
+    !panicked &&
+    !replayMode &&
+    (status === 'running' || status === 'booting' || status === 'paused');
+
+  const handleImportClick = () => {
+    setImportError(null);
+    fileInputRef.current?.click();
+  };
+
+  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    try {
+      const text = await file.text();
+      const importedEntries = parseImportedTraceJson(text);
+      onPauseForReplay();
+      enterReplayMode(file.name, importedEntries);
+      setImportError(null);
+    } catch (err) {
+      setImportError(
+        err instanceof Error ? err.message : 'Failed to import trace file.'
+      );
+    }
+  };
 
   const handleExportTrace = () => {
     const payload = {
@@ -238,6 +274,28 @@ export function TopBar({
             {formatUptime(uptimeMs)}
           </span>
         </div>
+
+        {/* Import Trace Button */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".json"
+          onChange={(e) => void handleFileChange(e)}
+          className="hidden"
+        />
+        <button
+          type="button"
+          onClick={handleImportClick}
+          title={importError ?? 'Import exported xray-os-trace.json for offline replay'}
+          className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 font-mono text-xs transition ${
+            importError
+              ? 'border-rose-500/60 bg-rose-950/50 text-rose-200'
+              : 'border-zinc-700/80 bg-zinc-900 text-zinc-200 hover:border-amber-500/50 hover:text-amber-200'
+          }`}
+        >
+          <Upload className="h-3.5 w-3.5 text-amber-400" />
+          <span className="hidden lg:inline">Import Trace</span>
+        </button>
 
         {/* Export Trace Button */}
         <button

@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { useXrayStore } from '../store/xrayStore';
+import { BootOverlay } from './BootOverlay';
 
 interface OsViewportProps {
   screenContainerRef: RefObject<HTMLDivElement | null>;
@@ -93,7 +94,7 @@ export function OsViewport({
           </div>
 
           {/* v86 screen_container: requires child <div> (text mode) and <canvas> (graphics) */}
-          <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-lg border border-zinc-900 bg-black p-1">
+          <div className="relative flex min-h-[260px] flex-1 items-center justify-center overflow-hidden rounded-lg border border-zinc-900 bg-black p-1 lg:min-h-0">
             <div
               id="v86-screen-container"
               ref={screenContainerRef}
@@ -112,12 +113,7 @@ export function OsViewport({
               />
             </div>
 
-            {status === 'loading' && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/80 font-mono text-xs text-cyan-300">
-                <div className="h-5 w-5 animate-spin rounded-full border-2 border-cyan-400 border-t-transparent" />
-                <span>Initializing v86 WebAssembly runtime...</span>
-              </div>
-            )}
+            <BootOverlay />
 
             {/* Floating Reboot Button after Kernel Panic */}
             {panicked && (
