@@ -1,0 +1,122 @@
+name: X-Ray OS CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  kernel-ci:
+    name: Kernel Build, Audit & QEMU Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install OS build & QEMU dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            nasm \
+            grub-pc-bin \
+            grub-common \
+            xorriso \
+            mtools \
+            qemu-system-x86 \
+            binutils
+
+      - name: Cache Cargo & kernel target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            kernel/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('kernel/Cargo.lock', 'kernel/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Install Rust nightly + rust-src
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+
+      - name: Build bare-metal kernel & ISO
+        run: |
+          chmod +x scripts/build.sh
+          ./scripts/build.sh
+
+      - name: Verify Multiboot2 compliance
+        run: |
+          grub-file --is-x86-multiboot2 kernel/target/kernel.bin
+
+      - name: Audit .text for zero SSE/AVX/64-bit instructions
+        run: |
+          if objdump -d -j .text kernel/target/kernel.bin | grep -E "xmm|ymm|zmm|%r(ax|bx|cx|dx|si|di|bp|sp|ip|[0-9]+)"; then
+            echo "ERROR: Forbidden SSE/AVX/64-bit instructions found in kernel .text!"
+            exit 1
+          fi
+          echo "OK: Zero SSE/AVX/64-bit instructions in .text."
+
+      - name: Headless QEMU boot & telemetry smoke test
+        run: |
+          timeout 6 qemu-system-i386 \
+            -cdrom kernel/target/kernel.iso \
+            -nographic \
+            -serial stdio \
+            -monitor none \
+            -no-reboot > qemu_boot.log 2>&1 || true
+
+          echo "=== QEMU Boot Log ==="
+          cat qemu_boot.log
+          echo "====================="
+
+          for frame in '"type":"boot"' '"type":"paging_ready"' '"type":"fb_ready"' '"type":"sched_sample"'; do
+            if ! grep -qF "${frame}" qemu_boot.log; then
+              echo "ERROR: Missing expected telemetry frame: ${frame}"
+              exit 1
+            fi
+          done
+
+          if grep -qF '"type":"panic"' qemu_boot.log; then
+            echo "ERROR: Kernel panic detected during QEMU boot smoke test!"
+            exit 1
+          fi
+
+          echo "OK: All kernel boot & scheduler telemetry frames verified."
+
+      - name: Upload kernel.iso artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-os-kernel-iso
+          path: kernel/target/kernel.iso
+          retention-days: 7
+
+  web-ci:
+    name: Frontend TypeScript & Vite Production Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Typecheck & build production bundle
+        working-directory: web
+        run: npm run build
+
+      - name: Verify production WASM and OS ISO assets
+        run: |
+          test -s web/dist/v86/v86.wasm
+          test -s web/dist/os/kernel.iso
+          ls -lh web/dist/v86/v86.wasm web/dist/os/kernel.iso

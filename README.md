@@ -29,6 +29,8 @@
   <a href="./LICENSE"><img src="[https://img.shields.io/badge/License-MIT-blue?style=flat-square](https://img.shields.io/badge/License-MIT-blue?style=flat-square)" alt="MIT License" /></a>
 </p>
 
+[![CI](https://github.com/amannarang04/xray-os/actions/workflows/ci.yml/badge.svg?style=flat-square)](https://github.com/amannarang04/xray-os/actions/workflows/ci.yml)
+
 <br />
 
 <!-- Drop a 15-second GIF of the Auto-Demo or a crisp screenshot here -->
